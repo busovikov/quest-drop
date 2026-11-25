@@ -1,0 +1,22 @@
+name: Bug report
+description: Report playback, controls, pairing or streaming failures
+body:
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction and expected behavior
+      description: Include whether the problem happens after sending or switching files.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: App version, macOS, Quest model, browser version and codec/resolution/bitrate. Do not upload private videos.
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: Player observations
+      description: Buffer seconds, readyState, stalls, player error, command acknowledgement and timestamps. Redact personal paths, filenames, cookies and certificate material.

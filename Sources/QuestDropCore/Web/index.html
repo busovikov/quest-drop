@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>QuestDrop · Приёмник</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/vr.js"></script>
+  <script defer src="/hot.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/" aria-label="QuestDrop">Q<span>QuestDrop</span></a><div class="connection"><i id="dot"></i><span id="connection">Подключение к Mac…</span></div></header>
+  <main>
+    <aside id="web-update" class="notice" hidden aria-live="polite">
+      <span>Доступна новая версия страницы. Обновление сохранит подключение и позицию видео. Полный экран или VR потребуется включить снова.</span>
+      <button id="apply-web-update" class="secondary">Обновить сейчас</button>
+    </aside>
+    <section id="pairing" class="card" hidden>
+      <div class="eyebrow">MAC → QUEST</div>
+      <h1>Ваш Mac.<br>Большой экран.</h1>
+      <p class="intro">Подключитесь один раз. Следующие видео появятся здесь, когда вы отправите их с Mac.</p>
+      <form id="pair-form">
+        <label for="name">Имя устройства</label><input id="name" value="Мой Quest" maxlength="40" autocomplete="off" required>
+        <label for="code">Код из приложения на Mac</label><input id="code" class="code" placeholder="000000" pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="one-time-code" required>
+        <button class="primary" id="pair-button">Подключить Quest <span>→</span></button>
+        <p id="pair-error" class="error" role="alert"></p>
+      </form>
+      <div class="footnote">Оба устройства должны быть в одной локальной сети.</div>
+    </section>
+    <section id="receiver" hidden>
+      <div id="idle" class="card idle">
+        <div class="orbit" aria-hidden="true">↗</div>
+        <div class="eyebrow">ПОДКЛЮЧЕНО</div>
+        <h1>Готов к просмотру.</h1>
+        <p class="intro">Откройте видео в QuestDrop на Mac,<br>выберите этот Quest и нажмите «Отправить».</p>
+        <span class="pill" id="device-name">Мой Quest</span>
+      </div>
+      <div id="player" hidden>
+        <div class="video-shell" id="video-shell"><video id="video" controls preload="auto"></video></div>
+        <div class="video-info"><div><div class="eyebrow" id="format">ВИДЕО С MAC</div><h2 id="title"></h2></div><button id="fullscreen" class="secondary">На весь экран ↗</button></div>
+        <div id="play-prompt" class="notice" hidden><span>Браузеру нужно ваше нажатие для запуска звука.</span><button id="play" class="primary">▶ Смотреть</button></div>
+        <div id="vr-hint" class="notice vr" hidden>
+          <strong id="vr-mode"></strong>
+          <span id="vr-explanation">Видео передаётся в исходном формате. «На весь экран» открывает обычный плеер браузера. Собственный WebXR-режим — дополнительный вариант.</span>
+          <button id="enter-vr" class="primary" disabled>Проверяем VR…</button>
+          <span id="vr-support" role="status"></span>
+          <span class="vr-controls">В WebXR: триггер — пауза / продолжить; кнопка захвата — центрировать. Управление с Mac тоже работает.</span>
+        </div>
+        <p id="media-error" class="error" role="alert"></p>
+        <div class="player-footer"><span id="playback-state">Ожидание видео</span><span id="buffer-state">Буфер: —</span><span id="frame-state"></span></div>
+        <p id="playback-diagnostic" class="footnote" hidden></p>
+        <details class="diagnostics" open>
+          <summary>Анализ воспроизведения</summary>
+          <p id="diagnostic-verdict">Измерения начнутся после открытия видео.</p>
+          <div class="metric-grid">
+            <div><span>Отдача файла · средняя / минимум</span><strong id="diag-speed">—</strong></div>
+            <div><span>Средний поток видео · оценка</span><strong id="diag-bitrate">—</strong></div>
+            <div><span>Буфер сейчас / минимум за 15 с</span><strong id="diag-buffer">—</strong></div>
+            <div><span>Остановки / время ожидания</span><strong id="diag-stalls">—</strong></div>
+            <div><span>Пропуски кадров за 15 с</span><strong id="diag-frames">—</strong></div>
+            <div><span>Ответ Mac / первый байт теста</span><strong id="diag-latency">—</strong></div>
+          </div>
+          <canvas id="buffer-chart" width="900" height="150" role="img" aria-label="История буфера за последние 90 секунд"></canvas>
+          <div class="chart-caption">Буфер за последние 90 секунд · красные отметки — ожидание данных</div>
+          <div class="diagnostic-actions"><button id="test-speed" class="secondary">Измерить скорость Mac → Quest</button><button id="show-report" class="secondary">Показать отчёт</button><a id="mock-receiver" class="secondary" href="/?mock=1">Мок-приёмник без видео</a></div>
+          <p class="diagnostic-note">Первый замер запускается автоматически после открытия видео. Тест читает три участка выбранного файла, суммарно до 24 МиБ, по тому же соединению с Mac. Он конкурирует с просмотром за канал. Для повторной проверки максимальной скорости сначала поставьте видео на паузу. Размер буфера определяет браузер.</p>
+          <p id="diagnostic-sharing" class="diagnostic-note">Измерения остаются в локальной сети.</p>
+          <pre id="diagnostic-report" hidden tabindex="0"></pre>
+        </details>
+      </div>
+    </section>
+    <section id="reconnecting" class="notice" hidden>Связь с Mac потеряна. Проверьте, что приложение открыто, Mac не спит и оба устройства в одной сети. Переподключаемся автоматически…</section>
+  </main>
+  <footer>QuestDrop <span>Локально. Без загрузки в облако.</span></footer>
+</body>
+</html>
