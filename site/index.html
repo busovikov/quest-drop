@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="QuestDrop передаёт локальное видео с Mac в браузер Meta Quest. Бесплатное приложение для macOS 13+, Apple Silicon и Intel.">
+  <meta name="theme-color" content="#101714">
+  <title>QuestDrop — ваше видео. Ваш кинотеатр.</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">К содержимому</a>
+  <header class="wrap header">
+    <a class="brand" href="./" aria-label="QuestDrop — главная"><img src="icon.svg" width="32" height="32" alt="">QuestDrop</a>
+    <nav aria-label="Навигация"><a href="#start">Как начать</a><a href="https://github.com/busovikov/quest-drop">GitHub</a></nav>
+  </header>
+  <main id="main">
+    <section class="wrap hero" aria-labelledby="title">
+      <div class="intro">
+        <p class="eyebrow">С MAC В META QUEST</p>
+        <h1 id="title">Ваше видео.<br>Ваш <em>кинотеатр.</em></h1>
+        <p class="lead">Откройте фильм на Mac и смотрите в шлеме. Видео остаётся в вашей локальной сети.</p>
+        <a class="download" href="https://github.com/busovikov/quest-drop/releases/latest/download/QuestDrop.pkg">Скачать для macOS <span>.pkg</span></a>
+        <p class="requirements">Бесплатно · macOS 13+ · Apple Silicon и Intel</p>
+        <div class="download-links"><a href="https://github.com/busovikov/quest-drop/releases/latest">Все сведения о выпуске</a><a href="https://github.com/busovikov/quest-drop/releases/latest/download/QuestDrop.pkg.sha256">SHA-256</a></div>
+        <p class="notice">Ранняя сборка без Developer ID и нотаризации Apple. macOS может заблокировать установщик. <a href="#install">Об установке</a></p>
+      </div>
+      <div class="scene" role="img" aria-label="Иллюстрация: видеокадр на большом экране виртуального кинотеатра">
+        <div class="scene-grid"></div><div class="orbit"></div>
+        <div class="movie"><div class="moon"></div><div class="mountain far"></div><div class="mountain near"></div><div class="movie-caption">ПОГРУЗИТЕСЬ В СВОЮ ИСТОРИЮ</div></div>
+        <div class="transport" aria-hidden="true"><span class="play">▶</span><span class="track"></span><span>В вашей сети</span></div>
+        <div class="scene-label"><span>MAC</span><span class="connection"></span><span>META QUEST</span></div>
+      </div>
+    </section>
+    <section class="wrap capabilities" aria-label="Возможности">
+      <article><span class="feature-label">ЛОКАЛЬНО</span><h2>Файл остаётся у вас</h2><p>Передача напрямую с Mac на Quest. Без загрузки видео в облако и без аккаунта QuestDrop.</p></article>
+      <article><span class="feature-label">В ВАШЕМ ФОРМАТЕ</span><h2>От фильма до VR180</h2><p>MP4, M4V, WebM и MKV¹. Субтитры, стереовидео, VR180 и VR360 через WebXR².</p></article>
+      <article><span class="feature-label">ПОД РУКОЙ</span><h2>Управляйте просмотром</h2><p>Пауза, воспроизведение и перемотка с Mac или из браузера Quest. Приложение в шлеме не требуется.</p></article>
+    </section>
+    <section id="start" class="wrap start" aria-labelledby="start-title">
+      <div><p class="eyebrow">ОДНА СЕТЬ. ОДИН ФИЛЬМ.</p><h2 id="start-title">Устройтесь<br>поудобнее.</h2><p>Mac и Quest должны быть подключены к одной локальной сети. Mac остаётся включённым во время просмотра.</p></div>
+      <ol class="steps">
+        <li><h3>Установите QuestDrop на Mac</h3><p>Откройте пакет .pkg. Затем запустите QuestDrop из папки «Программы».</p></li>
+        <li><h3>Подключите браузер Quest</h3><p>Откройте адрес из приложения в браузере шлема и введите код сопряжения с Mac.</p></li>
+        <li><h3>Выберите видео и отправьте</h3><p>Нажмите «Отправить на Quest». Фильм откроется в браузере шлема.</p></li>
+      </ol>
+    </section>
+    <section class="wrap details" id="install" aria-labelledby="details-title">
+      <h2 id="details-title">Перед первым сеансом</h2>
+      <details open><summary>Почему macOS предупреждает об установщике?</summary><p>Текущий пакет собран автоматически в GitHub Actions, но пока не подписан сертификатом Developer ID и не прошёл нотаризацию Apple. macOS может остановить его открытие. Проверяйте источник и контрольную сумму; не отключайте Gatekeeper целиком. Если вы решили доверять сборке, используйте штатный раздел macOS «Конфиденциальность и безопасность». <a href="https://github.com/busovikov/quest-drop/blob/main/docs/distribution.md">Подробнее о сборке и подписи</a>.</p></details>
+      <details><summary>Что нужно для MKV и пространственного видео?</summary><p>¹ Для MKV установите FFmpeg и FFprobe отдельно, например через Homebrew: <code>brew install ffmpeg</code>. Mac преобразует видео по мере просмотра. Крупные файлы могут буферизоваться.</p><p>² Обычный плеер работает по HTTP. WebXR требует доверенного HTTPS, который настраивается отдельно с собственным доменом. Нативный полный экран браузера сам по себе не гарантирует выбранную стереопроекцию. <a href="https://github.com/busovikov/quest-drop#https-с-собственным-доменом">Настройка HTTPS</a>.</p></details>
+      <details><summary>Как защищён доступ к видео?</summary><p>Для получения видео браузер должен быть сопряжён по коду, а файл — назначен этому устройству на Mac. Сервер допускает подключения с самого Mac и из его приватной IPv4-подсети. Используйте доверенную сеть и не пробрасывайте порты наружу. HTTP не шифрует трафик; для шифрования настройте доверенный HTTPS.</p></details>
+    </section>
+  </main>
+  <footer class="wrap footer"><a class="brand" href="./">QuestDrop</a><span>Большой экран. В вашей сети.</span><div><a href="https://github.com/busovikov/quest-drop/issues">Сообщить о проблеме</a><a href="https://github.com/busovikov/quest-drop">Исходный код</a></div></footer>
+</body>
+</html>

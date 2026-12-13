@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   check:
-    name: Build, tests and signed app
+    name: Tests and universal installer
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -36,3 +37,56 @@ jobs:
         run: make app
       - name: Verify ad-hoc signature
         run: codesign --verify --deep --strict dist/QuestDrop.app
+      - name: Build universal installer
+        run: |
+          make installer
+          mv dist/QuestDrop-local.pkg dist/QuestDrop.pkg
+          cd dist
+          shasum -a 256 QuestDrop.pkg > QuestDrop.pkg.sha256
+          shasum -a 256 -c QuestDrop.pkg.sha256
+      - name: Save installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: QuestDrop-macOS
+          path: |
+            dist/QuestDrop.pkg
+            dist/QuestDrop.pkg.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check release version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib
+          with open('scripts/Info.plist', 'rb') as source:
+              version = plistlib.load(source)['CFBundleShortVersionString']
+          assert os.environ['RELEASE_TAG'] == 'v' + version, 'Tag must match the application version'
+          PY
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: QuestDrop-macOS
+          path: dist
+      - name: Verify download
+        working-directory: dist
+        run: sha256sum -c QuestDrop.pkg.sha256
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/QuestDrop.pkg dist/QuestDrop.pkg.sha256 \
+            --verify-tag --title "QuestDrop $RELEASE_TAG" --notes-file .github/release-notes.md
