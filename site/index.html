@@ -1,58 +1,45 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="QuestDrop передаёт локальное видео с Mac в браузер Meta Quest. Бесплатное приложение для macOS 13+, Apple Silicon и Intel.">
-  <meta name="theme-color" content="#101714">
-  <title>QuestDrop — ваше видео. Ваш кинотеатр.</title>
-  <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css">
+  <meta name="description" content="Stream local video from Mac to Meta Quest Browser. Download QuestDrop for macOS.">
+  <title>QuestDrop — local video streaming</title>
+  <style>
+    :root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#202124;background:#fafafa;font-size:16px;color-scheme:light}*{box-sizing:border-box}body{margin:0;line-height:1.5}.page{max-width:1260px;margin:auto;padding:42px 40px}header{display:flex;align-items:center;justify-content:space-between}h1{font-size:25px;letter-spacing:-.8px;margin:0;font-weight:650}a{color:inherit;text-underline-offset:3px}header a{font-size:14px;color:#666b71}.layout{display:grid;grid-template-columns:.85fr 1.5fr;align-items:center;gap:64px;margin:82px 0 64px}h2{font-size:35px;line-height:1.2;letter-spacing:-1.1px;margin:0 0 25px;font-weight:580}ul{padding:0;list-style:none;margin:0 0 28px}li{font-size:16px;margin:12px 0;display:flex;align-items:baseline;gap:12px}li::before{content:'';width:5px;height:5px;background:#555e67;border-radius:50%;flex:none;align-self:center}.download{display:inline-block;padding:13px 21px;border-radius:7px;background:#202124;color:#fff;font-weight:550;text-decoration:none;font-size:15px}.download:hover{background:#3d4147}.requirements{color:#73777d;font-size:13px;margin:12px 0 0}.browser{background:#101116;border:1px solid #30333a;border-radius:10px;overflow:hidden;box-shadow:0 12px 32px #19222b12;margin:0}.browser-top{height:27px;background:#24262d;display:flex;align-items:center;gap:5px;padding:0 11px;position:relative}.browser-top i{width:6px;height:6px;border-radius:50%;background:#666970}.browser-top span{position:absolute;left:25%;right:25%;font-size:9px;color:#afb1bc;text-align:center}.appbar{height:60px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;color:#f2f2f7;gap:12px}.vr{font-size:10px;font-weight:750;color:#192412;background:#c3e59c;padding:7px;border-radius:5px}.player-brand{font-weight:700;font-size:15px;letter-spacing:-.4px}.player-brand b{color:#c3e59c;margin-right:5px}.connected{font-size:10px;color:#b0b4bf;display:flex;align-items:center;gap:5px}.connected i{width:5px;height:5px;background:#c3e59c;border-radius:50%}.screen{margin:0 14px 14px;position:relative;overflow:hidden;border-radius:5px;background:#13201c;aspect-ratio:16/9}.screen img{display:block;width:100%;height:100%;object-fit:cover}.controls{position:absolute;inset:auto 0 0;padding:20px 12px 10px;background:linear-gradient(transparent,#000c);color:#fff;font-size:10px}.control-row{display:flex;align-items:center;gap:10px}.control-row svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.5}.control-row .play{fill:currentColor;stroke:none}.spacer{flex:1}.timeline{margin-top:10px;height:2px;background:#ffffff75}.timeline span{display:block;width:18%;height:2px;background:white}.flow{display:flex;align-items:center;justify-content:center;gap:48px;padding-top:32px;border-top:1px solid #e1e3e5}.step{display:flex;align-items:center;gap:14px;font-size:14px}.step svg{width:38px;height:38px;stroke:#565e67;stroke-width:1.4;fill:none;stroke-linecap:round;stroke-linejoin:round}.flow>.arrow{width:35px;height:12px;stroke:#b6bbc0;fill:none;stroke-width:1.4}:focus-visible{outline:3px solid #2459b5;outline-offset:4px}@media(max-width:950px){.layout{gap:30px;grid-template-columns:1fr 1.3fr;margin-top:60px}h2{font-size:29px}.flow{gap:25px}.page{padding:30px}.step{gap:10px}}@media(max-width:700px){.page{padding:26px 22px}.layout{grid-template-columns:1fr;gap:32px;margin:40px 0 34px}h2{font-size:31px;max-width:350px}.flow{align-items:stretch;justify-content:space-between;gap:12px;padding-top:26px}.step{flex:1;flex-direction:column;align-items:center;text-align:center;font-size:12px;gap:10px}.step svg{width:32px;height:32px}.flow>.arrow{width:20px;margin-top:12px}.requirements{font-size:12px}}
+  </style>
 </head>
 <body>
-  <a class="skip" href="#main">К содержимому</a>
-  <header class="wrap header">
-    <a class="brand" href="./" aria-label="QuestDrop — главная"><img src="icon.svg" width="32" height="32" alt="">QuestDrop</a>
-    <nav aria-label="Навигация"><a href="#start">Как начать</a><a href="https://github.com/busovikov/quest-drop">GitHub</a></nav>
-  </header>
-  <main id="main">
-    <section class="wrap hero" aria-labelledby="title">
-      <div class="intro">
-        <p class="eyebrow">С MAC В META QUEST</p>
-        <h1 id="title">Ваше видео.<br>Ваш <em>кинотеатр.</em></h1>
-        <p class="lead">Откройте фильм на Mac и смотрите в шлеме. Видео остаётся в вашей локальной сети.</p>
-        <a class="download" href="https://github.com/busovikov/quest-drop/releases/latest/download/QuestDrop.pkg">Скачать для macOS <span>.pkg</span></a>
-        <p class="requirements">Бесплатно · macOS 13+ · Apple Silicon и Intel</p>
-        <div class="download-links"><a href="https://github.com/busovikov/quest-drop/releases/latest">Все сведения о выпуске</a><a href="https://github.com/busovikov/quest-drop/releases/latest/download/QuestDrop.pkg.sha256">SHA-256</a></div>
-        <p class="notice">Ранняя сборка без Developer ID и нотаризации Apple. macOS может заблокировать установщик. <a href="#install">Об установке</a></p>
-      </div>
-      <div class="scene" role="img" aria-label="Иллюстрация: видеокадр на большом экране виртуального кинотеатра">
-        <div class="scene-grid"></div><div class="orbit"></div>
-        <div class="movie"><div class="moon"></div><div class="mountain far"></div><div class="mountain near"></div><div class="movie-caption">ПОГРУЗИТЕСЬ В СВОЮ ИСТОРИЮ</div></div>
-        <div class="transport" aria-hidden="true"><span class="play">▶</span><span class="track"></span><span>В вашей сети</span></div>
-        <div class="scene-label"><span>MAC</span><span class="connection"></span><span>META QUEST</span></div>
-      </div>
-    </section>
-    <section class="wrap capabilities" aria-label="Возможности">
-      <article><span class="feature-label">ЛОКАЛЬНО</span><h2>Файл остаётся у вас</h2><p>Передача напрямую с Mac на Quest. Без загрузки видео в облако и без аккаунта QuestDrop.</p></article>
-      <article><span class="feature-label">В ВАШЕМ ФОРМАТЕ</span><h2>От фильма до VR180</h2><p>MP4, M4V, WebM и MKV¹. Субтитры, стереовидео, VR180 и VR360 через WebXR².</p></article>
-      <article><span class="feature-label">ПОД РУКОЙ</span><h2>Управляйте просмотром</h2><p>Пауза, воспроизведение и перемотка с Mac или из браузера Quest. Приложение в шлеме не требуется.</p></article>
-    </section>
-    <section id="start" class="wrap start" aria-labelledby="start-title">
-      <div><p class="eyebrow">ОДНА СЕТЬ. ОДИН ФИЛЬМ.</p><h2 id="start-title">Устройтесь<br>поудобнее.</h2><p>Mac и Quest должны быть подключены к одной локальной сети. Mac остаётся включённым во время просмотра.</p></div>
-      <ol class="steps">
-        <li><h3>Установите QuestDrop на Mac</h3><p>Откройте пакет .pkg. Затем запустите QuestDrop из папки «Программы».</p></li>
-        <li><h3>Подключите браузер Quest</h3><p>Откройте адрес из приложения в браузере шлема и введите код сопряжения с Mac.</p></li>
-        <li><h3>Выберите видео и отправьте</h3><p>Нажмите «Отправить на Quest». Фильм откроется в браузере шлема.</p></li>
-      </ol>
-    </section>
-    <section class="wrap details" id="install" aria-labelledby="details-title">
-      <h2 id="details-title">Перед первым сеансом</h2>
-      <details open><summary>Почему macOS предупреждает об установщике?</summary><p>Текущий пакет собран автоматически в GitHub Actions, но пока не подписан сертификатом Developer ID и не прошёл нотаризацию Apple. macOS может остановить его открытие. Проверяйте источник и контрольную сумму; не отключайте Gatekeeper целиком. Если вы решили доверять сборке, используйте штатный раздел macOS «Конфиденциальность и безопасность». <a href="https://github.com/busovikov/quest-drop/blob/main/docs/distribution.md">Подробнее о сборке и подписи</a>.</p></details>
-      <details><summary>Что нужно для MKV и пространственного видео?</summary><p>¹ Для MKV установите FFmpeg и FFprobe отдельно, например через Homebrew: <code>brew install ffmpeg</code>. Mac преобразует видео по мере просмотра. Крупные файлы могут буферизоваться.</p><p>² Обычный плеер работает по HTTP. WebXR требует доверенного HTTPS, который настраивается отдельно с собственным доменом. Нативный полный экран браузера сам по себе не гарантирует выбранную стереопроекцию. <a href="https://github.com/busovikov/quest-drop/blob/main/docs/usage.md#https-с-собственным-доменом">Настройка HTTPS</a>.</p></details>
-      <details><summary>Как защищён доступ к видео?</summary><p>Для получения видео браузер должен быть сопряжён по коду, а файл — назначен этому устройству на Mac. Сервер допускает подключения с самого Mac и из его приватной IPv4-подсети. Используйте доверенную сеть и не пробрасывайте порты наружу. HTTP не шифрует трафик; для шифрования настройте доверенный HTTPS.</p></details>
-    </section>
-  </main>
-  <footer class="wrap footer"><a class="brand" href="./">QuestDrop</a><span>Большой экран. В вашей сети.</span><div><a href="https://github.com/busovikov/quest-drop/issues">Сообщить о проблеме</a><a href="https://github.com/busovikov/quest-drop">Исходный код</a></div></footer>
+ <main class="page">
+  <header><h1>QuestDrop</h1><a href="https://github.com/busovikov/quest-drop">GitHub</a></header>
+  <section class="layout" aria-label="Download QuestDrop">
+   <div class="info">
+    <h2>Local video from Mac<br>to Meta Quest.</h2>
+    <ul>
+     <li>MP4, M4V, WebM, MKV</li>
+     <li>3D, VR180, VR360 · subtitles</li>
+     <li>Up to 163 Mbps measured on Quest</li>
+     <li>Runs in Quest Browser</li>
+    </ul>
+    <a class="download" href="https://github.com/busovikov/quest-drop/releases/latest/download/QuestDrop.pkg">Download for macOS</a>
+    <p class="requirements">Free · macOS 13+ · Apple Silicon &amp; Intel</p>
+   </div>
+   <figure class="browser" aria-label="QuestDrop browser player with an AI-generated adventure scene">
+    <div class="browser-top" aria-hidden="true"><i></i><i></i><i></i><span>QuestDrop · Local player</span></div>
+    <div class="appbar" aria-hidden="true"><span class="vr">VR</span><span class="player-brand"><b>Q</b>QuestDrop</span><span class="connected"><i></i>Connected</span></div>
+    <div class="screen">
+     <img src="adventure-still.png" alt="An original fictional jungle adventure: explorers crossing a stone bridge toward a lost temple">
+     <div class="controls" aria-hidden="true"><div class="control-row"><svg class="play" viewBox="0 0 12 12"><path d="m3 1 8 5-8 5z"/></svg><span>0:00</span><span class="spacer"></span><svg viewBox="0 0 12 12"><path d="M1 5h2l3-3v8L3 7H1zM8 4q3 2 0 4"/></svg><svg viewBox="0 0 12 12"><path d="M1 4V1h3m4 0h3v3m0 4v3H8m-4 0H1V8"/></svg></div><div class="timeline"><span></span></div></div>
+    </div>
+   </figure>
+  </section>
+  <section class="flow" aria-label="Open QuestDrop on Mac, scan the QR code, watch in Quest Browser">
+   <div class="step"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="6" y="6" width="28" height="21" rx="2"/><path d="M16 27v6m8-6v6M12 33h16m-9-21 7 5-7 5z"/></svg><span>Open on Mac</span></div>
+   <svg class="arrow" viewBox="0 0 35 12" aria-hidden="true"><path d="M0 6h32m-5-5 5 5-5 5"/></svg>
+   <div class="step"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 12V3h9m16 0h9v9M3 28v9h9m16 0h9v-9"/><path d="M9 9h7v7H9zm15 0h7v7h-7zM9 24h7v7H9zm15 0h4v4h3v3h-7zm-4-4h-7m7 0v-7m4 7h7M9 20v1m11 4v6"/></svg><span>Scan QR</span></div>
+   <svg class="arrow" viewBox="0 0 35 12" aria-hidden="true"><path d="M0 6h32m-5-5 5 5-5 5"/></svg>
+   <div class="step"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 12q12-5 24 0l3 14q-1 5-6 4l-6-4h-6l-6 4q-5 1-6-4z"/><path d="M13 17h4m6 0h4M5 20H2m33 0h3"/></svg><span>Watch in Quest Browser</span></div>
+  </section>
+ </main>
 </body>
 </html>
