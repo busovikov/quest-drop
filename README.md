@@ -33,6 +33,6 @@ make installer  # universal .pkg
 make dev        # run with live web assets
 ```
 
-CI builds installers; version tags publish GitHub Releases.
+Successful main builds automatically update the installer linked above.
 
 [Usage & HTTPS](docs/usage.md) · [Distribution](docs/distribution.md) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [Known issues](docs/known-issues.md) · [Agent guide](AGENTS.md)

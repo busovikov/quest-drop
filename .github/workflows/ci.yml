@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -44,6 +43,21 @@ jobs:
           cd dist
           shasum -a 256 QuestDrop.pkg > QuestDrop.pkg.sha256
           shasum -a 256 -c QuestDrop.pkg.sha256
+      - name: Record build provenance
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          package = Path('dist/QuestDrop.pkg')
+          info = {
+              'commit': os.environ['GITHUB_SHA'],
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'run_url': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              'sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
+          }
+          Path('dist/build-info.json').write_text(json.dumps(info, indent=2) + '\n')
+          PY
       - name: Save installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -51,12 +65,13 @@ jobs:
           path: |
             dist/QuestDrop.pkg
             dist/QuestDrop.pkg.sha256
+            dist/build-info.json
           if-no-files-found: error
           retention-days: 7
 
   release:
-    name: Publish installer
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish latest main installer
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: check
     runs-on: ubuntu-latest
     permissions:
@@ -65,28 +80,47 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Check release version
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          python3 - <<'PY'
-          import os, plistlib
-          with open('scripts/Info.plist', 'rb') as source:
-              version = plistlib.load(source)['CFBundleShortVersionString']
-          assert os.environ['RELEASE_TAG'] == 'v' + version, 'Tag must match the application version'
-          PY
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: QuestDrop-macOS
           path: dist
       - name: Verify download
         working-directory: dist
-        run: sha256sum -c QuestDrop.pkg.sha256
-      - name: Publish GitHub Release
+        run: |
+          sha256sum -c QuestDrop.pkg.sha256
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          info = json.loads(Path('build-info.json').read_text())
+          assert info['commit'] == os.environ['GITHUB_SHA'], 'Unexpected artifact commit'
+          assert info['run_id'] == os.environ['GITHUB_RUN_ID'], 'Unexpected artifact run'
+          assert info['sha256'] == hashlib.sha256(Path('QuestDrop.pkg').read_bytes()).hexdigest(), 'Unexpected package digest'
+          PY
+      - name: Publish complete build as latest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" dist/QuestDrop.pkg dist/QuestDrop.pkg.sha256 \
-            --verify-tag --title "QuestDrop $RELEASE_TAG" --notes-file .github/release-notes.md
+          set -euo pipefail
+          # A rerun of an older main commit must not replace the current build.
+          main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo 'Skipping publication: main has moved to a newer commit.'
+            exit 0
+          fi
+          release_tag="main-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          notes="$RUNNER_TEMP/questdrop-release-notes.md"
+          cp .github/release-notes.md "$notes"
+          printf '\nCommit: `%s`\n\n[CI build](%s/%s/actions/runs/%s)\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$notes"
+          # Upload into a draft so the public download never sees a partial release.
+          gh release create "$release_tag" \
+            dist/QuestDrop.pkg dist/QuestDrop.pkg.sha256 dist/build-info.json \
+            --draft --target "$GITHUB_SHA" --title "QuestDrop — main build $GITHUB_RUN_NUMBER" \
+            --notes-file "$notes"
+          main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo 'Leaving the superseded build as an unpublished draft.'
+            exit 0
+          fi
+          gh release edit "$release_tag" --draft=false --latest
