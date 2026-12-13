@@ -14,6 +14,11 @@ API coverage. The optional WebXR path still needs a physical-headset check for
 eye order, orientation, comfort and performance. Native 3D/video viewing and
 mocked XR API passes are different evidence.
 
+A Quest session reported a dark native fullscreen image after choosing
+top-bottom for a streamed MKV. The video element's fullscreen button opens
+the native browser player for flat stereo as well as mono video. QuestDrop's
+`3D` button opens a separate WebXR cinema screen.
+
 ## Decoder errors after a seek
 
 A physical Quest session once reported `PIPELINE_ERROR_DECODE: Failed to send
@@ -37,10 +42,16 @@ slow. Do not substitute Mac loopback measurements for headset measurements.
 
 ## Product and packaging
 
-- QR pairing, network discovery and Meta Web Launch are not implemented.
+- The connection QR opens the HTTPS URL. The receiver still needs the separate pairing code.
+- Network discovery and Meta Web Launch are not implemented.
 - A closed browser/sleeping headset cannot be opened by the app today.
-- Files stream as-is; incompatible media requires a compatible source file.
-- Optional local TLS needs macOS 15+. Basic HTTP runtime supports macOS 13+.
+- MP4, M4V and WebM stream as-is. MKV uses on-demand conversion to H.264 and
+  stereo AAC at up to 3840×2160 and 60 fps. Playback speed depends on the Mac and
+  source codec. The receiver has one output audio track.
+- PGS and VobSub are unsupported. ASS/SSA appear as text with basic formatting.
+  Embedded tracks can take time to appear after selection. The WebXR caption and
+  controls quad still needs a display and hand-input check in a physical headset.
+- The application targets macOS 13+. Full CI currently runs on macOS 15.
 - The app is ad-hoc signed, without Developer ID or notarization.
 - The Mac must stay awake and the source file must remain accessible. The app
   discourages idle sleep while connected but cannot prevent lid-close/manual sleep.

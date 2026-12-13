@@ -14,14 +14,16 @@ enum Headless {
             let tlsIndex = args.firstIndex(of: "--tls")
             let tlsPort = tlsIndex.flatMap { args.count > $0 + 2 ? UInt16(args[$0 + 1]) : nil }
             let tlsDirectory = tlsIndex.flatMap { args.count > $0 + 2 ? URL(fileURLWithPath: args[$0 + 2]) : nil }
+            let trustedTLSIndex = args.firstIndex(of: "--trusted-tls")
+            let trustedTLSDirectory = trustedTLSIndex.flatMap { args.count > $0 + 1 ? URL(fileURLWithPath: args[$0 + 1]) : nil }
             let webIndex = args.firstIndex(of: "--web-root")
             let webRoot = webIndex.flatMap { args.count > $0 + 1 ? URL(fileURLWithPath: args[$0 + 1]) : nil }
             let server = StreamServer(port: port, persistDevices: false, autoSendOnPair: true,
-                                      tlsPort: tlsPort, tlsDirectory: tlsDirectory, webRoot: webRoot)
+                                      tlsPort: tlsPort, tlsDirectory: tlsDirectory, webRoot: webRoot, trustedTLSDirectory: trustedTLSDirectory)
             var announced = false
             server.onSnapshot = { snapshot in
                 if let error = snapshot.error { fputs(error + "\n", stderr); exit(1) }
-                if let error = snapshot.secureError { fputs(error + "\n", stderr); exit(1) }
+                if !announced, let error = snapshot.secureError { fputs(error + "\n", stderr); exit(1) }
                 if snapshot.ready && (tlsPort == nil || snapshot.secureReady) && !announced {
                     announced = true
                     let data = try! JSONSerialization.data(withJSONObject: ["port": port, "code": snapshot.pairingCode,
@@ -36,7 +38,10 @@ enum Headless {
                           let cmd = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                           let action = cmd["action"] as? String else { continue }
                     if action == "select", let path = cmd["path"] as? String,
-                       let media = try? MediaFile(url: URL(fileURLWithPath: path)) { server.select(media) }
+                       let media = try? MediaFile(url: URL(fileURLWithPath: path),
+                                                 subtitleURL: (cmd["subtitlePath"] as? String).map { URL(fileURLWithPath: $0) }) {
+                        server.select(media)
+                    }
                     if let id = cmd["device"] as? String {
                         if action == "send" { server.send(to: id, projection: Projection(rawValue: cmd["projection"] as? String ?? "flat") ?? .flat,
                                                         stereo: Stereo(rawValue: cmd["stereo"] as? String ?? "mono") ?? .mono) }

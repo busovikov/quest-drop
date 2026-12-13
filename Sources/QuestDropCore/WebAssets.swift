@@ -12,31 +12,35 @@ final class WebAssets {
     private(set) var current: Snapshot
     private let root: URL?
     private let settleTime: TimeInterval
+    private let pagePolicy: String
     private var candidate: Snapshot?
     private var candidateSince = Date.distantPast
     private var history: [Snapshot] = []
 
-    init(root: URL? = nil, bundledRoot: URL? = nil, settleTime: TimeInterval = 0.75) {
+    init(root: URL? = nil, bundledRoot: URL? = nil, settleTime: TimeInterval = 0.75,
+         pagePolicy: String = HTTPConnection.contentSecurityPolicy, live: Bool = true) {
         self.settleTime = settleTime
+        self.pagePolicy = pagePolicy
         let appBundle = Bundle.main.url(forResource: "QuestDrop_QuestDropCore", withExtension: "bundle").flatMap(Bundle.init(url:))
         let embedded = bundledRoot ?? (appBundle ?? Bundle.module).url(forResource: "Web", withExtension: nil)!
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Web", isDirectory: true)
         let configured = ProcessInfo.processInfo.environment["QUESTDROP_WEB_ROOT"].map { URL(fileURLWithPath: $0, isDirectory: true) }
         // On this development Mac, edits in Sources/.../Web are live. A copied
         // application on another Mac uses its bundle unless a root is supplied.
-        let explicitRoot = root ?? configured
-        self.root = explicitRoot ?? source
+        let explicitRoot = live ? root ?? configured : nil
+        self.root = live ? explicitRoot ?? source : nil
         // Start from the bundled page. Reading a development folder in Documents
         // here can block macOS's file-access prompt before the app has an event
         // loop. The server queue discovers live edits through refresh().
-        let initial = explicitRoot.flatMap(Self.read) ?? Self.read(embedded)!
+        let initial = explicitRoot.flatMap { Self.read($0, pagePolicy: pagePolicy) }
+            ?? Self.read(embedded, pagePolicy: pagePolicy)!
         current = initial
         history = [initial]
     }
 
     @discardableResult
     func refresh(now: Date = Date()) -> Snapshot {
-        guard let root, let next = Self.read(root) else {
+        guard let root, let next = Self.read(root, pagePolicy: pagePolicy) else {
             candidate = nil; return current
         }
         guard next.version != current.version else { candidate = nil; return current }
@@ -69,9 +73,11 @@ final class WebAssets {
         return (Data(html.utf8), snapshot.version)
     }
 
-    private static func read(_ root: URL) -> Snapshot? {
+    private static func read(_ root: URL, pagePolicy: String) -> Snapshot? {
         var files: [String: Data] = [:]
         var hash = SHA256()
+        // A loaded page keeps its original response policy across a server restart.
+        hash.update(data: Data("Content-Security-Policy\0\(pagePolicy)\0".utf8))
         for name in filenames {
             guard let data = try? Data(contentsOf: root.appendingPathComponent(name)),
                   !data.isEmpty, data.count <= 2_000_000 else { return nil }

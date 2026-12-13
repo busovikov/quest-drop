@@ -57,15 +57,16 @@ class PlaybackDiagnostics {
       testing: this.testing, lag: this.lagMs});
     while (this.samples.length > 90) this.samples.shift();
     this.changed();
-    if (this.samples.length >= 5
+    if (this.mock && this.samples.length >= 5
         && !this.autoMeasured && !this.testing && !this.speed) {
       this.autoMeasured = true;
       void this.testSpeed();
     }
-    if (this.video.paused && this.speed?.whilePlaying && !this.testing && !this.autoPausedMeasured) {
+    if (this.mock && this.video.paused && this.speed?.whilePlaying && !this.testing && !this.autoPausedMeasured) {
       this.autoPausedMeasured = true;
       void this.testSpeed();
     }
+    return finite(quality?.totalVideoFrames);
   }
   report() {
     const recent = this.samples.filter(s => this.now() - s.at <= 15000);
@@ -177,63 +178,233 @@ class PlaybackDiagnostics {
   }
 }
 
+class MKVPlayback {
+  constructor(video, info, start, failed) {
+    Object.assign(this, {video, info, failed});
+    if (!globalThis.MediaSource?.isTypeSupported(info.type))
+      throw new Error('Этот браузер не поддерживает поток MKV. Откройте страницу в браузере Quest.');
+    this.source = new MediaSource();
+    this.url = URL.createObjectURL(this.source);
+    this.loaded = new Set();
+    this.prefetched = new Map();
+    this.startupTarget = start > 0 ? start : null;
+    this.events = new AbortController();
+    const options = {signal: this.events.signal};
+    this.source.addEventListener('sourceopen', () => {
+      if (this.buffer || this.stopped) return;
+      try {
+        this.buffer = this.source.addSourceBuffer(info.type);
+        this.source.duration = info.duration;
+        this.buffer.addEventListener('updateend', () => this.pump(), options);
+        this.buffer.addEventListener('error', () => this.fail('source-buffer error'), options);
+        this.pump();
+      } catch (error) { this.fail(error.name); }
+    }, options);
+    for (const type of ['timeupdate', 'waiting', 'play', 'pause']) video.addEventListener(type, () => this.pump(), options);
+    video.addEventListener('seeking', () => this.followCurrentTime(), options);
+    video.src = this.url;
+  }
+
+  index(time) {
+    return Math.max(0, Math.min(this.info.segmentCount - 1, Math.floor(time / this.info.segmentSeconds)));
+  }
+
+  get appendWindow() {
+    return this.video.paused && !this.video.seeking ? 1 : 3;
+  }
+
+  seek(time) {
+    const index = this.index(time);
+    if (this.request && this.request.index !== index && !this.loaded.has(index) && !this.prefetched.has(index)) {
+      this.request.controller.abort();
+      this.request = null;
+    }
+    this.pump();
+  }
+
+  seekBeforeMetadata(time) {
+    this.startupTarget = time;
+    this.seek(time);
+  }
+
+  followCurrentTime() {
+    this.startupTarget = null;
+    this.seek(this.video.currentTime);
+  }
+
+  pump() {
+    const {buffer} = this;
+    if (this.stopped || this.error || !buffer || buffer.updating || this.source.readyState === 'closed') return;
+    const index = this.index(this.startupTarget ?? this.video.currentTime);
+    // Keep the decoder's window small. Leave the extra reserve as compressed
+    // fragments so a slow request cannot block appending the next ready part.
+    const readEnd = Math.min(this.info.segmentCount, index + 6);
+    for (const part of this.prefetched.keys()) if (part < index || part >= readEnd) this.prefetched.delete(part);
+    const first = Math.max(0, index - 2), after = Math.min(this.info.segmentCount, index + 4);
+    const old = [...this.loaded].filter(part => part < first || part >= after);
+    if (old.length) {
+      const early = old.some(part => part < first);
+      for (const part of old) if (early ? part < first : part >= after) this.loaded.delete(part);
+      try {
+        if (early) buffer.remove(0, first * this.info.segmentSeconds);
+        else buffer.remove(after * this.info.segmentSeconds, this.info.duration + 1);
+      } catch (error) { this.fail(error.name); }
+      return;
+    }
+    const appendWindow = this.appendWindow;
+    const appendEnd = Math.min(readEnd, index + appendWindow);
+    for (let part = index; part < appendEnd; part++) {
+      if (this.loaded.has(part)) continue;
+      const data = this.prefetched.get(part);
+      if (!data) break;
+      try {
+        buffer.timestampOffset = part * this.info.segmentSeconds;
+        buffer.appendBuffer(data);
+        this.loaded.add(part);
+        this.prefetched.delete(part);
+      } catch (error) { this.fail(`segment ${part}: ${error.name}`); }
+      return;
+    }
+    if (!this.request) {
+      const requestEnd = appendWindow === 1 ? appendEnd : readEnd;
+      for (let part = index; part < requestEnd; part++) {
+        if (this.loaded.has(part) || this.prefetched.has(part)) continue;
+        if (part === this.deferredPart && part >= appendEnd) break;
+        void this.fetchPart(part);
+        return;
+      }
+    }
+    if (index === this.info.segmentCount - 1 && this.loaded.has(index) && this.source.readyState === 'open') {
+      try { this.source.endOfStream(); }
+      catch { /* The browser can still be updating the source. */ }
+    }
+  }
+
+  async fetchPart(index) {
+    const controller = new AbortController();
+    const request = this.request = {index, controller};
+    try {
+      let data, reason = 'network error';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const response = await fetch(this.info.url + index, {cache: 'no-store', signal: controller.signal});
+          if (response.ok) { data = await response.arrayBuffer(); break; }
+          reason = 'HTTP ' + response.status;
+          if (response.status < 500 && response.status !== 429) break;
+        } catch {
+          if (controller.signal.aborted) return;
+          reason = 'network error';
+        }
+        if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+        if (this.request !== request) return;
+      }
+      if (this.request !== request || this.stopped) return;
+      if (!data) {
+        const current = this.index(this.startupTarget ?? this.video.currentTime);
+        // A speculative failure must not stop playback while ready parts remain.
+        if (index >= current + this.appendWindow) this.deferredPart = index;
+        else this.fail(`segment ${index}: ${reason}`);
+        return;
+      }
+      if (this.deferredPart === index) this.deferredPart = null;
+      this.prefetched.set(index, data);
+    } catch (error) {
+      if (!controller.signal.aborted && this.request === request) this.fail(`segment ${index}: ${error.name}`);
+    } finally {
+      if (this.request === request) {
+        this.request = null;
+        this.pump();
+      }
+    }
+  }
+
+  fail(reason) {
+    if (this.error || this.stopped) return;
+    this.error = reason;
+    this.failed('Mac не смог подготовить фрагмент MKV. Проверьте, что файл доступен и FFmpeg работает.');
+  }
+
+  stop() {
+    this.stopped = true;
+    this.request?.controller.abort();
+    this.events.abort();
+    this.prefetched.clear();
+    URL.revokeObjectURL(this.url);
+  }
+}
+
 /* Receiver startup. */
 const $ = id => document.getElementById(id);
 const mockMode = typeof URLSearchParams !== 'undefined' && new URLSearchParams(location.search).get('mock') === '1';
+const webVersion = document.querySelector('meta[name="questdrop-web-version"]')?.content;
 const video = $('video');
+const subtitleElements = new Map();
+let mkvPlayback = null;
 let paired = false, revision = -1, lastCommand = -1, status = 'ready';
 let sessionID = null, transportID = -1, seekAppliedID = -1, pendingSeek = null;
 let playAttempt = 0, autoplayBlocked = false, playError = false, syncInFlight = false;
 let currentMedia = null, pairingBusy = false, wakeLock;
-let lastWaitingBuffer = null, hasPlayed = false;
 let deviceID = '';
 let restoredPage = QuestDropHot.consume();
-let secureURL = null, vrSupport = {supported: false, reason: 'checking'};
-const diagnostics = new PlaybackDiagnostics(video, {changed: renderDiagnostics, mock: mockMode});
-$('mock-receiver').textContent = mockMode ? 'Вернуться к видео' : 'Мок-приёмник без видео';
-$('mock-receiver').href = mockMode ? '/' : '/?mock=1';
+let webXRSupported = false;
+const diagnostics = new PlaybackDiagnostics(video, {mock: mockMode});
 $('video-shell').hidden = mockMode;
-$('fullscreen').hidden = mockMode;
-function renderDiagnostics() {
-  const r = diagnostics.report();
-  const f = (v, suffix, digits = 1) => Number.isFinite(v) ? `${v.toFixed(digits)}${suffix}` : '—';
-  $('diagnostic-verdict').textContent = r.verdict;
-  $('diag-speed').textContent = r.speedTesting ? 'Измеряем…' : r.speedError || `${f(r.downloadMbps, '')} / ${f(r.minDownloadMbps, ' Мбит/с')}`
-    + (r.speedAgeSec === null ? ' · нажмите «Измерить»' : ` · ${Math.floor(r.speedAgeSec)} с назад`);
-  $('diag-bitrate').textContent = f(r.bitrateMbps, ' Мбит/с');
-  $('diag-buffer').textContent = `${f(r.bufferSec, '')} / ${f(r.minBufferSec, ' с')}`;
-  $('diag-stalls').textContent = `${r.stalls} / ${f(r.stalledSeconds, ' с')}`
-    + (r.lastStallIntervalSec === null ? '' : ` · интервал ${f(r.lastStallIntervalSec, ' с')}`);
-  $('diag-frames').textContent = `${f(r.droppedRecentPct, '%')} · всего ${r.droppedFrames ?? '—'} / ${r.totalFrames ?? '—'}`;
-  $('diag-latency').textContent = `${f(r.syncMs, '')} / ${f(r.ttfbMs, ' мс')}`;
-  $('test-speed').disabled = r.speedTesting || !currentMedia;
-  if (!$('diagnostic-report').hidden) $('diagnostic-report').textContent = JSON.stringify(r, null, 2);
-  const canvas = $('buffer-chart'), ctx = canvas.getContext?.('2d');
-  if (!ctx) return;
-  const w = canvas.width, h = canvas.height, now = performance.now();
-  const samples = diagnostics.samples;
-  const max = Math.max(10, ...samples.map(s => s.buffer));
-  ctx.clearRect(0, 0, w, h); ctx.font = '12px sans-serif'; ctx.lineWidth = 1;
-  for (const fraction of [0, 0.5, 1]) {
-    const y = h - 22 - fraction * (h - 36);
-    ctx.strokeStyle = '#353b49'; ctx.beginPath(); ctx.moveTo(42, y); ctx.lineTo(w, y); ctx.stroke();
-    ctx.fillStyle = '#aeb2c0'; ctx.fillText(`${Math.round(max * fraction)} с`, 2, y + 4);
-  }
-  const x = at => 42 + (w - 42) * Math.max(0, 1 - (now - at) / 90000);
-  ctx.strokeStyle = '#c8e6a4'; ctx.lineWidth = 2; ctx.beginPath();
-  samples.forEach((s, i) => { const y = h - 22 - s.buffer / max * (h - 36); if (!i) ctx.moveTo(x(s.at), y); else ctx.lineTo(x(s.at), y); });
-  ctx.stroke(); ctx.fillStyle = '#ffb7b3';
-  for (const stall of diagnostics.stalls) if (now - stall.at <= 90000) ctx.fillRect(x(stall.at), h - 18, 3, 12);
-}
 const vr = new QuestDropVR.VRPlayer(video, (state, message) => {
-  if (state === 'error') $('vr-support').textContent = message;
-  else if (state === 'active') $('vr-support').textContent = 'VR включён: изображение разделено по глазам.';
-  else if (state === 'ended') $('vr-support').textContent = 'VR-сеанс завершён. Можно войти снова.';
+  const presenting = vr.active === true;
+  $('video-shell').hidden = mockMode || presenting;
+  video.controls = !presenting;
+  $('vr-support').textContent = state === 'overlay-error' ? 'Меню и субтитры недоступны в этом VR-сеансе.'
+    : state === 'error' ? message : '';
+  refreshStatus();
   updateVRButton();
 });
-const projectionNames = {flat: 'Плоское видео', vr180: '180°', vr360: '360°'};
-const stereoNames = {mono: 'Моно', sbs: '3D · слева/справа (SBS)', tb: '3D · сверху/снизу (TB)'};
-const statusNames = {ready: 'Готов', loading: 'Загрузка…', playing: 'Воспроизводится', paused: 'Пауза', blocked: 'Нажмите «Смотреть»', waiting: 'Буферизация…', seeking: 'Перемотка…', ended: 'Просмотр завершён', error: 'Не удалось воспроизвести'};
+const statusNames = {ready: 'Готов', loading: 'Загрузка…', playing: 'Воспроизводится', paused: 'Пауза', blocked: 'Нажмите Play в плеере', waiting: 'Буферизация…', seeking: 'Перемотка…', ended: 'Просмотр завершён', error: 'Не удалось воспроизвести'};
+
+function activeSubtitle() {
+  return [...subtitleElements.entries()].find(([, {element}]) => element.track.mode === 'showing');
+}
+
+function updateSubtitle() {
+  const element = activeSubtitle()?.[1].element;
+  $('subtitle-error').textContent = element?.readyState === 3 ? 'Не удалось загрузить субтитры.' : '';
+  const track = element?.track ?? Array.from(video.textTracks ?? []).find(item =>
+    (item.kind === 'captions' || item.kind === 'subtitles') && item.mode === 'showing');
+  vr.setSubtitleTrack?.(track ?? null);
+}
+
+function setSubtitles(tracks, requested) {
+  const subtitles = mockMode ? [] : (tracks ?? []);
+  if (!subtitles.length && !subtitleElements.size) return;
+  if (requested === undefined && subtitles.length === subtitleElements.size && subtitles.every(item => {
+    const old = subtitleElements.get(item.id)?.item;
+    return old?.url === item.url && old.label === item.label && old.language === item.language;
+  })) return;
+  const selected = requested ?? activeSubtitle()?.[0];
+  for (const [id, {element, item}] of subtitleElements) {
+    if (subtitles.some(track => track.id === id && track.url === item.url && track.label === item.label
+      && track.language === item.language)) continue;
+    element.remove();
+    subtitleElements.delete(id);
+  }
+  for (const item of subtitles) {
+    if (subtitleElements.has(item.id)) continue;
+    const element = document.createElement('track');
+    element.kind = 'subtitles'; element.label = item.label; element.src = item.url;
+    element.srclang = item.language ?? 'und';
+    element.addEventListener('error', () => {
+      if (activeSubtitle()?.[1].element === element) updateSubtitle();
+    });
+    subtitleElements.set(item.id, {item, element});
+    video.append(element);
+  }
+  if (selected !== undefined) {
+    for (const [key, {element}] of subtitleElements)
+      element.track.mode = key === selected ? 'showing' : 'disabled';
+  }
+  updateSubtitle();
+}
+
+video.textTracks?.addEventListener('change', updateSubtitle);
 
 async function api(path, body) {
   const controller = new AbortController();
@@ -249,6 +420,7 @@ async function api(path, body) {
 function setStatus(value) {
   status = value;
   $('playback-state').textContent = statusNames[value] || value;
+  $('retry-mkv').hidden = !currentMedia?.mkv || mockMode || vr.active === true || value !== 'error';
 }
 // Media events are queued. A pause/ended event from the previous source must
 // never label the newly loaded source: read the element's current state instead.
@@ -262,10 +434,15 @@ function pause() {
   ++playAttempt; autoplayBlocked = false; video.pause(); refreshStatus();
 }
 function applyPendingSeek() {
-  if (!pendingSeek || video.readyState < 1 || !Number.isFinite(video.duration)) return;
+  if (!pendingSeek) return;
+  if (video.readyState < 1 || !Number.isFinite(video.duration)) {
+    mkvPlayback?.seekBeforeMetadata(pendingSeek.position);
+    return;
+  }
   try {
     video.currentTime = Math.min(Math.max(0, pendingSeek.position), video.duration);
     seekAppliedID = pendingSeek.id; pendingSeek = null;
+    mkvPlayback?.followCurrentTime();
     $('media-error').textContent = '';
   } catch (error) {
     // Keep the latest target until metadata/seekable ranges become available.
@@ -273,64 +450,75 @@ function applyPendingSeek() {
   }
   refreshStatus();
 }
-function bufferAhead() {
-  const position = video.currentTime;
-  const ranges = video.buffered;
-  if (!Number.isFinite(position) || !ranges) return 0;
-  // Only the contiguous range containing the playhead can feed playback.
-  for (let i = 0; i < ranges.length; i++) {
-    if (ranges.start(i) <= position && position <= ranges.end(i))
-      return Math.max(0, ranges.end(i) - position);
-  }
-  return 0;
-}
-function updatePlaybackStats() {
-  if (!currentMedia) return;
-  $('buffer-state').textContent = `Буфер: ${bufferAhead().toFixed(1)} с вперёд`;
-  try {
-    const quality = video.getVideoPlaybackQuality?.();
-    $('frame-state').textContent = quality && Number.isFinite(quality.totalVideoFrames)
-      ? `Пропуски кадров: ${quality.droppedVideoFrames} / ${quality.totalVideoFrames}` : '';
-  } catch { $('frame-state').textContent = ''; }
-  $('playback-diagnostic').hidden = lastWaitingBuffer === null;
-  if (lastWaitingBuffer !== null) {
-    $('playback-diagnostic').textContent = `При последнем ожидании данных буфер был ${lastWaitingBuffer.toFixed(1)} с. `
-      + 'Если запас падает к нулю — данные не успевают поступать. Если запас есть, но растут пропуски кадров — проверьте воспроизведение файла и нагрузку шлема.';
-  }
-}
 function connected(value, text) {
   $('dot').classList.toggle('online', value);
   $('connection').textContent = text;
 }
+if (location.protocol === 'https:') {
+  const qr = $('connection-qr');
+  qr.addEventListener('load', () => { qr.hidden = false; });
+  qr.src = '/api/connection-qr.png';
+}
+
+function hasSpatialFormat(media) {
+  return !!media && (media.projection !== 'flat' || media.stereo !== 'mono');
+}
+
 function showPairing() {
   paired = false;
+  mkvPlayback?.stop(); mkvPlayback = null;
+  setSubtitles([], '');
   video.pause(); video.removeAttribute('src'); video.load();
   currentMedia = null; revision = -1; lastCommand = -1;
   sessionID = null; pendingSeek = null; ++playAttempt;
   diagnostics.reset(null);
   vr.setMedia(null);
+  updateVRButton();
   $('pairing').hidden = false; $('receiver').hidden = true;
   $('reconnecting').hidden = true;
   connected(false, 'Нужно подключить Quest');
 }
 async function play() {
   if (!currentMedia || mockMode) return;
+  if (currentMedia.mkv && status === 'error') {
+    const position = pendingSeek?.position ?? video.currentTime;
+    if (!pendingSeek && position > 0) pendingSeek = {id: -1, position};
+    playError = false;
+    $('media-error').textContent = '';
+    openMkv(position);
+    video.load();
+    if (playError) { refreshStatus(); return; }
+  }
   const targetRevision = revision;
   const targetSession = sessionID, attempt = ++playAttempt;
   autoplayBlocked = false; playError = false;
   try {
     await video.play();
     if (revision === targetRevision && sessionID === targetSession && attempt === playAttempt) {
-      $('play-prompt').hidden = true; refreshStatus();
+      refreshStatus();
     }
   } catch (error) {
     if (revision !== targetRevision || sessionID !== targetSession || attempt !== playAttempt || error.name === 'AbortError') return;
     if (error.name === 'NotAllowedError') {
-      autoplayBlocked = true; refreshStatus(); $('play-prompt').hidden = false;
+      autoplayBlocked = true; refreshStatus();
     } else {
       playError = true; refreshStatus();
       $('media-error').textContent = 'Видео не запускается. Проверьте кодек файла и соединение с Mac. Надёжный базовый вариант — MP4 с H.264 и AAC.';
     }
+  }
+}
+function openMkv(start) {
+  mkvPlayback?.stop(); mkvPlayback = null;
+  try {
+    mkvPlayback = new MKVPlayback(video, currentMedia.mkv, start, message => {
+      playError = true;
+      $('media-error').textContent = message;
+      refreshStatus();
+    });
+  } catch (error) {
+    playError = true;
+    video.removeAttribute('src');
+    $('media-error').textContent = error.message;
   }
 }
 function applyState(data) {
@@ -339,8 +527,6 @@ function applyState(data) {
   $('pairing').hidden = true; $('receiver').hidden = false; $('reconnecting').hidden = true;
   $('device-name').textContent = data.device.name;
   deviceID = data.device.id;
-  secureURL = data.secureURL;
-  updateVRButton();
   if ((data.sessionID ?? null) !== sessionID || data.revision !== revision || data.media?.id !== currentMedia?.id) {
     const reconnecting = revision === -1;
     lastCommand = data.playback?.baseCommandID ?? -1;
@@ -350,24 +536,19 @@ function applyState(data) {
       && restoredPage?.mediaID === data.media?.id && restoredPage?.revision === data.revision
       && (!restoredPage.sessionID || restoredPage.sessionID === data.sessionID)
       ? restoredPage : null;
+    mkvPlayback?.stop(); mkvPlayback = null;
+    setSubtitles([], '');
     if (reconnecting) restoredPage = null;
     if (saved && Number.isSafeInteger(saved.commandID)) lastCommand = saved.commandID;
     revision = data.revision;
     sessionID = data.sessionID ?? null;
     currentMedia = data.media;
-    diagnostics.reset(currentMedia);
-    lastWaitingBuffer = null;
-    hasPlayed = false;
-    $('playback-diagnostic').hidden = true;
+    diagnostics.reset(currentMedia?.mkv ? (mockMode ? null : {...currentMedia, size: 0}) : currentMedia);
     $('idle').hidden = !!currentMedia; $('player').hidden = !currentMedia;
-    $('media-error').textContent = ''; $('play-prompt').hidden = true;
+    $('media-error').textContent = ''; $('retry-mkv').hidden = true;
+    $('vr-support').textContent = '';
     video.pause();
     if (currentMedia) {
-      $('title').textContent = currentMedia.name;
-      const mode = `${projectionNames[currentMedia.projection]} · ${stereoNames[currentMedia.stereo]}`;
-      $('format').textContent = mode;
-      $('vr-mode').textContent = `Формат файла: ${mode}`;
-      $('vr-hint').hidden = mockMode || currentMedia.projection === 'flat' && currentMedia.stereo === 'mono';
       if (saved) {
         if (Number.isFinite(saved.volume)) video.volume = Math.max(0, Math.min(1, saved.volume));
         if (typeof saved.muted === 'boolean') video.muted = saved.muted;
@@ -376,14 +557,16 @@ function applyState(data) {
       const resumeAt = saved && Number.isFinite(saved.position) ? saved.position : data.resumeAt;
       if (!mockMode && Number.isFinite(resumeAt) && resumeAt > 0)
         pendingSeek = {id: -1, position: resumeAt};
-      if (!mockMode) video.src = currentMedia.url;
-      else video.removeAttribute('src');
+      setSubtitles(currentMedia.subtitles, saved?.subtitleID);
+      if (mockMode) video.removeAttribute('src');
+      else if (currentMedia.mkv) {
+        openMkv(data.playback?.seek?.position ?? resumeAt ?? 0);
+      } else video.src = currentMedia.url;
       video.load();
       vr.setMedia(mockMode ? null : currentMedia);
-      updateVRButton();
       setStatus(mockMode ? 'ready' : 'loading');
       const shouldPause = saved ? saved.paused : data.playback?.paused;
-      if (shouldPause) refreshStatus(); else void play();
+      if (shouldPause || playError) refreshStatus(); else void play();
       if (data.playback) {
         // Saved local state only overrides commands already seen by that page.
         transportID = saved && data.playback.transportID > saved.commandID ? -1 : data.playback.transportID;
@@ -396,10 +579,9 @@ function applyState(data) {
   if (currentMedia && data.media && (currentMedia.projection !== data.media.projection || currentMedia.stereo !== data.media.stereo)) {
     currentMedia = data.media; vr.setMedia(mockMode ? null : currentMedia);
     vr.rebuild?.();
-    const mode = `${projectionNames[currentMedia.projection]} · ${stereoNames[currentMedia.stereo]}`;
-    $('format').textContent = mode; $('vr-mode').textContent = `Формат файла: ${mode}`;
-    $('vr-hint').hidden = mockMode || currentMedia.projection === 'flat' && currentMedia.stereo === 'mono';
   }
+  if (currentMedia && data.media) setSubtitles(data.media.subtitles);
+  updateVRButton();
   if (data.playback) {
     if (!mockMode) {
       if (data.playback.transportID > transportID) {
@@ -426,8 +608,29 @@ function applyState(data) {
     }
   }
 }
+function receiverDiagnostics() {
+  const report = diagnostics.report();
+  if (mkvPlayback?.error) report.playerError = `MKV: ${mkvPlayback.error}`;
+  const timing = vr.frameTiming;
+  if (timing) {
+    const target = Number.isFinite(timing.target) ? ` / ${timing.target} Гц` : '';
+    const sourceRate = vr.videoFrameRate ? `Видео ≈ ${vr.videoFrameRate} кадр/с. ` : '';
+    const available = Array.from(vr.session?.supportedFrameRates ?? []).slice(0, 10);
+    const modes = available.length ? ` Режимы ${available.join(', ')} Гц.` : '';
+    const submission = vr.presentationTiming;
+    const videoTiming = submission
+      ? `Подача видео: ${submission.fps.toFixed(1)} кадр/с, макс. пауза ${submission.maxGap.toFixed(1)} мс, макс. шаг видео ${submission.maxMediaGap.toFixed(1)} мс. `
+      : 'Подача видео: замера пока нет. ';
+    report.verdict = `WebXR: ${timing.fps.toFixed(1)} кадр/с${target}, макс. интервал ${timing.maxGap.toFixed(1)} мс.${modes} ${sourceRate}${videoTiming}${report.verdict}`;
+  }
+  if (/^[a-f0-9]{64}$/.test(webVersion)) report.verdict = `Страница ${webVersion.slice(0, 8)}. ${report.verdict}`;
+  const pointerTrace = vr.overlay?.pointerTrace;
+  if (pointerTrace && pointerTrace.length <= 540) report.verdict = `XRAY ${pointerTrace}\n${report.verdict}`;
+  return {...report, fullscreen: !!(document.fullscreenElement || video.webkitDisplayingFullscreen || vr.session),
+    visible: !document.hidden};
+}
+
 async function sync() {
-  updatePlaybackStats();
   if (pairingBusy || syncInFlight) return;
   syncInFlight = true;
   applyPendingSeek(); refreshStatus();
@@ -435,19 +638,18 @@ async function sync() {
   try {
     const data = await api('/api/sync', {protocol: 2, sessionID, mediaID: currentMedia?.id ?? null,
       revision, lastCommand, seekAppliedID,
-      diagnostics: currentMedia ? {...diagnostics.report(),
-        fullscreen: !!(document.fullscreenElement || video.webkitDisplayingFullscreen || vr.session),
-        visible: !document.hidden, playerError: video.error ? `${video.error.code}: ${video.error.message || ''}`.slice(0, 200) : ''} : null,
-      ...(!mockMode ? {status, vrActive: !!vr.session,
+      diagnostics: currentMedia ? receiverDiagnostics() : null,
+      ...(!mockMode ? {status, vrActive: vr.active === true,
       position: Number.isFinite(video.currentTime) ? video.currentTime : 0,
       duration: Number.isFinite(video.duration) ? video.duration : 0} : {})});
     applyState(data);
     diagnostics.syncMs = performance.now() - started;
-    $('diagnostic-sharing').textContent = data.diagnosticsSupported
-      ? 'Измерения передаются только в приложение на Mac. Диагностический отчёт доступен на этом Mac для разбора проблемы.'
-      : 'Измерения пока видны только на этой странице. Для передачи отчёта на Mac нужна обновлённая версия приложения.';
   } catch (error) {
-    if (error.status === 401) {
+    if (error.status === 410) {
+      video.pause();
+      vr.setMedia(null);
+      location.reload();
+    } else if (error.status === 401) {
       if (paired || $('pairing').hidden) showPairing();
     } else {
       diagnostics.syncMs = null;
@@ -466,23 +668,36 @@ $('pair-form').addEventListener('submit', async event => {
   } catch (error) { $('pair-error').textContent = error.message; }
   finally { pairingBusy = false; $('pair-button').disabled = false; }
 });
-$('play').addEventListener('click', () => { void play(); });
+$('retry-mkv').addEventListener('click', () => { if (status === 'error') void play(); });
 function updateVRButton() {
   const button = $('enter-vr');
-  if (vr.session) { button.disabled = false; button.textContent = 'Выйти из VR'; return; }
-  if (vr.pending) { button.disabled = true; button.textContent = 'Входим в VR…'; return; }
-  if (vrSupport.supported) {
-    button.disabled = !video.videoWidth; button.textContent = 'WebXR: смотреть в VR';
+  const mode = currentMedia?.projection === 'flat' && currentMedia.stereo !== 'mono' ? '3D' : 'VR';
+  const ready = video.readyState >= 1 && video.videoWidth > 0;
+  $('vr-mode').textContent = mode;
+  button.hidden = mockMode || !paired || (!vr.session && !vr.pending && !(webXRSupported && hasSpatialFormat(currentMedia)));
+  button.toggleAttribute('data-active', vr.active === true);
+  let label;
+  if (vr.session) {
+    button.disabled = vr.ending === true;
+    label = vr.ending ? `Закрываем ${mode}…` : vr.active ? `Выйти из ${mode}` : `Отменить вход в ${mode}`;
+  } else if (vr.pending) {
+    button.disabled = true;
+    label = `Входим в ${mode}…`;
   } else {
-    button.disabled = true; button.textContent = 'Дополнительный WebXR недоступен';
-    $('vr-support').textContent = vrSupport.reason === 'https'
-      ? 'Обычный плеер работает по HTTP. Дополнительный WebXR требует защищённого контекста; автоматический переход на HTTPS отключён.'
-      : 'WebXR Media Layers на этом устройстве недоступны. Обычный плеер продолжает работать.';
+    button.disabled = button.hidden || !ready;
+    label = ready ? `Смотреть в ${mode}` : 'Загружаем видео…';
   }
+  button.title = label;
+  button.setAttribute('aria-label', label);
 }
 async function enterVR() {
-  if (vr.session) { await vr.end(); return; }
-  if (!vrSupport.supported) return;
+  if (vr.session) {
+    const closing = vr.end();
+    updateVRButton();
+    await closing;
+    return;
+  }
+  if (!webXRSupported || !hasSpatialFormat(currentMedia)) return;
   $('vr-support').textContent = '';
   try { const entering = vr.enter(); updateVRButton(); await entering; }
   catch (error) { $('vr-support').textContent = error.message; }
@@ -490,34 +705,21 @@ async function enterVR() {
 }
 $('enter-vr').addEventListener('click', enterVR);
 video.addEventListener('loadedmetadata', () => { applyPendingSeek(); refreshStatus(); updateVRButton(); });
-vr.availability().then(value => { vrSupport = value; updateVRButton(); });
-$('fullscreen').addEventListener('click', async () => {
-  try {
-    // Fullscreen must be requested in the user gesture, before awaiting play().
-    if (video.requestFullscreen) await video.requestFullscreen();
-    else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-    else throw new Error('unsupported');
-    if (video.paused) void play();
-  } catch {
-    $('media-error').textContent = 'Используйте кнопку полного экрана в стандартных элементах управления видео.';
-  }
-});
+vr.availability().then(value => { webXRSupported = value.supported; updateVRButton(); });
 for (const event of ['playing', 'pause', 'waiting', 'ended', 'seeking', 'seeked', 'emptied', 'loadeddata']) {
   video.addEventListener(event, () => {
     if (!currentMedia) return;
     if (event === 'pause' && video.paused) ++playAttempt;
     refreshStatus();
-    if (event === 'waiting' && hasPlayed && !video.seeking && !video.paused) lastWaitingBuffer = bufferAhead();
-    if (event === 'playing' && !video.paused && video.readyState >= 3) hasPlayed = true;
-    updatePlaybackStats();
-    if (status === 'playing') { $('play-prompt').hidden = true; $('media-error').textContent = ''; }
+    if (status === 'playing') $('media-error').textContent = '';
   });
 }
-for (const event of ['progress', 'loadeddata', 'seeked']) video.addEventListener(event, updatePlaybackStats);
 video.addEventListener('error', () => {
   if (!currentMedia || !video.error) return;
   refreshStatus();
-  $('media-error').textContent = 'Не удалось прочитать видео. Убедитесь, что файл остался на Mac и его кодек поддерживается Quest. Для проверки попробуйте MP4 H.264 + AAC.';
+  $('media-error').textContent = currentMedia.mkv && video.error.message?.includes('URL safety check')
+    ? 'Браузер не открыл поток MKV. Обновите страницу QuestDrop.'
+    : 'Не удалось прочитать видео. Убедитесь, что файл остался на Mac и его кодек поддерживается Quest. Для проверки попробуйте MP4 H.264 + AAC.';
 });
 async function keepAwake() {
   if ('wakeLock' in navigator && document.visibilityState === 'visible') {
@@ -527,12 +729,13 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void keepAwake(); });
 void keepAwake();
 const updater = new QuestDropHot.Updater({
-  version: document.querySelector('meta[name="questdrop-web-version"]')?.content,
+  version: webVersion,
   capture: () => ({deviceID, mediaID: currentMedia?.id, revision, sessionID, commandID: lastCommand,
     position: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-    paused: video.paused, volume: video.volume, muted: video.muted, rate: video.playbackRate}),
+    paused: video.paused, volume: video.volume, muted: video.muted, rate: video.playbackRate,
+    subtitleID: activeSubtitle()?.[0] ?? ''}),
   busy: () => !!(vr.session || vr.pending || document.fullscreenElement || video.webkitDisplayingFullscreen
-    || currentMedia && !video.paused && !video.ended
+    || currentMedia && !video.paused && !video.ended && status !== 'error'
     || pairingBusy || document.activeElement?.closest('#pair-form')),
   notice: (visible, message) => {
     $('web-update').hidden = !visible;
@@ -540,13 +743,9 @@ const updater = new QuestDropHot.Updater({
   }
 });
 $('apply-web-update').addEventListener('click', () => updater.apply());
-$('test-speed').addEventListener('click', () => { void diagnostics.testSpeed(); });
-$('show-report').addEventListener('click', () => {
-  $('diagnostic-report').hidden = !$('diagnostic-report').hidden;
-  renderDiagnostics();
-});
 function samplePlayback() {
-  diagnostics.sample(!document.hidden);
+  const total = diagnostics.sample(!document.hidden);
+  if (!mockMode) vr.sampleVideoFrames(total, performance.now());
   setTimeout(samplePlayback, 1000);
 }
 samplePlayback();

@@ -1,5 +1,5 @@
 import Foundation
-import Network
+import Darwin
 
 public struct ByteRange: Equatable {
     public let start: UInt64
@@ -43,8 +43,13 @@ struct Request {
 // One request per connection keeps the small LAN server predictable. Video is sent
 // in bounded chunks, with transport completions applying backpressure.
 final class HTTPConnection {
-    let transport: HTTPTransport
-    var peerHost: String { transport.peerHost }
+    static let contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    private static let chunkSize = 256 * 1024
+    private static let maxQueuedChunks = 8
+    private static let refillAt = 4
+
+    let transport: SocketTransport
+    private(set) var peerHost: String
     let secure: Bool
     let queue: DispatchQueue
     let onRequest: (Request, HTTPConnection) -> Void
@@ -53,43 +58,61 @@ final class HTTPConnection {
     var file: FileHandle?
     var remaining: UInt64 = 0
     var chunksInFlight = 0
+    private lazy var fileReads = DispatchQueue(label: "QuestDrop.file-reads", qos: .userInitiated)
+    private var readingFile = false
     var closed = false
     var handled = false
-    var deadline: DispatchWorkItem?
-
-    init(_ connection: NWConnection, queue: DispatchQueue, secure: Bool = false,
-         onRequest: @escaping (Request, HTTPConnection) -> Void) {
-        self.transport = NetworkTransport(connection)
-        self.queue = queue
-        self.secure = secure
-        self.onRequest = onRequest
-    }
+    private var deadline: DispatchSourceTimer?
+    private var deadlineAt = DispatchTime.distantFuture
 
     init(_ transport: SocketTransport, queue: DispatchQueue,
          onRequest: @escaping (Request, HTTPConnection) -> Void) {
         self.transport = transport
-        self.secure = false
+        self.peerHost = transport.peerHost ?? ""
+        self.secure = transport.peerHost == nil
         self.queue = queue
         self.onRequest = onRequest
     }
 
     func start() {
-        transport.start(queue: queue) { [weak self] in self?.close() }
+        transport.start(queue: queue)
         touchDeadline(15)
         receive()
     }
 
     func touchDeadline(_ seconds: Double = 45) {
-        deadline?.cancel()
-        let task = DispatchWorkItem { [weak self] in self?.close() }
-        deadline = task
-        queue.asyncAfter(deadline: .now() + seconds, execute: task)
+        if deadline == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in
+                guard let self, DispatchTime.now() >= self.deadlineAt else { return }
+                self.close()
+            }
+            deadline = timer
+            timer.activate()
+        }
+        deadlineAt = .now() + seconds
+        deadline?.schedule(deadline: deadlineAt)
     }
 
     func receive() {
         transport.receive(maximum: 16_384) { [weak self] data, done, error in
             guard let self, !self.closed, !self.handled else { return }
             if let data { self.buffer.append(data) }
+            if self.secure && self.peerHost.isEmpty {
+                // Only the private Unix socket can supply the TLS peer prefix.
+                guard self.buffer.count >= 16 else {
+                    if done || error != nil { self.close() } else { self.receive() }
+                    return
+                }
+                let ipv4 = self.buffer.prefix(10).allSatisfy { $0 == 0 } && self.buffer[10] == 255 && self.buffer[11] == 255
+                var address = [UInt8](self.buffer[(ipv4 ? 12 : 0)..<16])
+                var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                guard inet_ntop(ipv4 ? AF_INET : AF_INET6, &address, &text, socklen_t(text.count)) != nil else {
+                    self.close(); return
+                }
+                self.peerHost = String(cString: text)
+                self.buffer = Data(self.buffer.dropFirst(16))
+            }
             guard self.buffer.count <= 32_768 else { self.respond(413); return }
             if let separator = self.buffer.range(of: Data("\r\n\r\n".utf8)) {
                 guard separator.lowerBound <= 16_384,
@@ -129,14 +152,14 @@ final class HTTPConnection {
 
     func header(_ status: Int, length: UInt64, type: String, extra: [String: String]) -> Data {
         let reasons = [200: "OK", 206: "Partial Content", 400: "Bad Request", 401: "Unauthorized",
-                       403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict",
+                       403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 410: "Gone",
                        413: "Payload Too Large", 416: "Range Not Satisfiable", 429: "Too Many Requests",
                        500: "Internal Server Error", 503: "Service Unavailable"]
         var fields = ["Content-Length": String(length), "Content-Type": type,
                       "Connection": "close", "Cache-Control": "no-store",
                       "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                       "Cross-Origin-Resource-Policy": "same-origin",
-                      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"]
+                      "Content-Security-Policy": Self.contentSecurityPolicy]
         fields.merge(extra) { _, new in new }
         let text = "HTTP/1.1 \(status) \(reasons[status] ?? "Error")\r\n" +
             fields.map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n"
@@ -189,34 +212,61 @@ final class HTTPConnection {
     }
 
     func sendChunk() {
-        guard !closed else { return }
-        guard let file else { close(); return }
-        do {
-            // Keep a bounded 2 MiB window queued instead of waiting after each
-            // 256 KiB write. Reads remain ordered and memory stays independent
-            // of movie size; a slow receiver still applies backpressure.
-            while remaining > 0 && chunksInFlight < 8 {
-                guard let data = try file.read(upToCount: Int(min(remaining, 262_144))), !data.isEmpty else {
-                    close(); return
+        guard !closed, !readingFile else { return }
+        if remaining == 0 {
+            if chunksInFlight == 0 { close() }
+            return
+        }
+        guard chunksInFlight <= Self.refillAt, let file else { return }
+
+        // Count the next read against the same 2 MiB limit as the sends already
+        // in flight. Read ahead while those sends drain, off the server queue.
+        let slots = Self.maxQueuedChunks - chunksInFlight
+        let bytesToRead = remaining
+        readingFile = true
+        touchDeadline(600)
+        let callbacks = queue
+        fileReads.async { [weak self] in
+            let batch = try? Self.readBatch(file, slots: slots, remaining: bytesToRead)
+            callbacks.async { [weak self] in
+                guard let self, !self.closed else { return }
+                self.readingFile = false
+                guard let batch else { self.close(); return }
+                self.remaining = batch.remaining
+                self.chunksInFlight += batch.chunks.count
+                for data in batch.chunks {
+                    self.transport.send(data) { [weak self] error in
+                        guard let self, !self.closed else { return }
+                        self.chunksInFlight -= 1
+                        if error != nil { self.close() } else { self.sendChunk() }
+                    }
                 }
-                remaining -= UInt64(data.count); chunksInFlight += 1
-                // Browsers intentionally stop reading when their buffer is full.
-                touchDeadline(600)
-                transport.send(data) { [weak self] error in
-                    guard let self, !self.closed else { return }
-                    self.chunksInFlight -= 1
-                    if error != nil { self.close() } else { self.sendChunk() }
-                }
+                self.sendChunk()
             }
-            if remaining == 0 && chunksInFlight == 0 { close() }
-        } catch { close() }
+        }
+    }
+
+    private static func readBatch(_ file: FileHandle, slots: Int, remaining: UInt64) throws
+        -> (chunks: [Data], remaining: UInt64) {
+        var chunks: [Data] = []
+        var unread = remaining
+        while chunks.count < slots && unread > 0 {
+            let count = Int(min(unread, UInt64(chunkSize)))
+            guard let data = try file.read(upToCount: count), !data.isEmpty else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            chunks.append(data)
+            unread -= UInt64(data.count)
+        }
+        return (chunks, unread)
     }
 
     func close() {
         guard !closed else { return }
         closed = true
         deadline?.cancel(); deadline = nil
-        try? file?.close(); file = nil
+        if let file { fileReads.async { try? file.close() } }
+        file = nil
         transport.cancel()
         onClose?(); onClose = nil
     }

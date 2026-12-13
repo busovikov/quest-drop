@@ -1,0 +1,24 @@
+CREATE TABLE IF NOT EXISTS devices (
+    code TEXT PRIMARY KEY NOT NULL CHECK (length(code) = 6 AND code NOT GLOB '*[^ABCDEFGHJKLMNPQRSTUVWXYZ23456789]*'),
+    drop_port INTEGER CHECK (drop_port BETWEEN 1 AND 65535),
+    gs_port INTEGER CHECK (gs_port BETWEEN 1 AND 65535)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS device_keys (
+    key_hash TEXT PRIMARY KEY NOT NULL CHECK (length(key_hash) = 64 AND key_hash NOT GLOB '*[^0-9a-f]*'),
+    code TEXT NOT NULL UNIQUE REFERENCES devices(code) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS certificate_keys (
+    key_hash TEXT PRIMARY KEY NOT NULL CHECK (length(key_hash) = 64 AND key_hash NOT GLOB '*[^0-9a-f]*'),
+    code TEXT NOT NULL UNIQUE REFERENCES devices(code) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS enrollment_admins (
+    code TEXT PRIMARY KEY NOT NULL REFERENCES devices(code) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS enrollment_invites (
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    expires INTEGER NOT NULL
+) STRICT;

@@ -5,17 +5,26 @@ current protocol, not a proposed public administration API.
 
 ## Routes
 
-All routes validate the HTTP Host and expected listener port. A supplied Origin
+All routes accept loopback or peers on a directly attached private or link-local
+IPv4 subnet of a supported Mac interface. This uses the actual TCP peer for both
+HTTP and HTTPS. All routes validate the HTTP Host and expected listener port. A supplied Origin
 must exactly match the request scheme/authority; cross-site Fetch requests are
 rejected. JSON POST routes require Origin. Pairing requires JSON Content-Type.
+
+With trusted TLS configured, the named HTTPS origin is the only receiver origin.
+The HTTP address shows a link and its old pairing, sync and media routes return
+410. A previously paired HTTPS browser keeps its existing device identity. Its
+first sync associates that pairing with the configured hostname.
 
 | Route | Access and behavior |
 | --- | --- |
 | `GET /` and five web assets | Pairing/receiver page and static resources; `?v=<hash>` requests an immutable generation |
 | `GET /api/web-version` | Unauthenticated generation hash; missing retained asset generation returns 409 |
-| `POST /api/pair` | `{code, name}`; code shown by native app; issues HttpOnly, SameSite=Strict `questdrop` cookie; bounded names, device count and attempts |
+| `POST /api/pair` | `{code, name}`; code shown by native app; issues HttpOnly, SameSite=Strict `questdrop` cookie; bounded names and device count, up to 8 attempts per peer and 32 total per minute |
 | `POST /api/sync` | Paired cookie, report current player state and receive current assignment/control intent |
 | `GET/HEAD /video/<mediaID>` | Paired cookie and exactly that receiver's assigned file; ordinary single ranges receive 206, invalid/unsatisfiable ranges 416 |
+| `GET /mkv/<mediaID>/<index>` | Assigned MKV only. Returns one independently decodable on-demand fMP4 segment. Busy conversion replies with 503 |
+| `GET/HEAD /subtitles/<mediaID>/<trackID>.vtt` | Current receiver's assigned subtitle tracks. Embedded tracks are extracted on request |
 | `GET /api/diagnostics` | Local TCP peer only, even if a LAN client forges localhost Host; bounded reports, command acknowledgements and report age |
 
 Multi-range requests and requests with If-Range receive the full representation.
@@ -85,8 +94,29 @@ a paused/playing status; autoplay denial reports `blocked` and prompts a gesture
 
 `media` is null when idle/stopped. Projection is `flat|vr180|vr360`; stereo is
 `mono|sbs|tb`. These describe source layout; native fullscreen projection remains
-under the Quest browser's control. `secureURL` advertises optional TLS only, never
-an instruction to redirect automatically.
+under the Quest browser's control. WebXR uses the advertised projection and
+stereo layout. When a trusted TLS hostname is configured, `secureURL` advertises
+that hostname. The named host is accepted on the TLS listener.
+
+For MKV, `media.mkv` contains the segment URL prefix, duration in seconds,
+MSE content type, `segmentSeconds` and `segmentCount`. The browser requests
+zero-based segments, adds them at their absolute timestamps and discards
+older buffered data. `/video/<mediaID>` is unavailable for an MKV assignment.
+For MKV filenames that explicitly mark half-width SBS or half-height
+top-bottom, `fullStereoPacking` indicates that the encoded segments use full
+per-eye rasters. The encoded stream advertises the original display aspect
+to the native player. `eyeAspectRatio` gives WebXR the aspect of one view for
+the matching selected stereo layout.
+
+When available, `media.subtitles` lists track `id`, `label`, `url` and optional
+`language`. Replacing an external SRT and sending the same video updates its
+track URL without a new video ID or revision. It revokes the old track URL
+for that receiver.
+
+The named HTTPS pairing page can load `GET /api/connection-qr.png`. The PNG
+encodes the connection URL only. Pairing still uses its own code. For a PC Quest
+hostname the QR uses the stable `/drop/<code>` URL. Other names use their direct
+HTTPS URL.
 
 `command` retains the latest command for legacy receivers. New pages use the
 independent `playback` state so Pause after Seek cannot erase the seek, and Seek
@@ -101,12 +131,36 @@ format updates do not cause a `src` assignment or a new `load()`.
 
 ## Diagnostics
 
+The receiver page has no diagnostics panel. Playback measurements are reported
+to the Mac in the background; ordinary playback does not run range speed tests.
+The explicit developer URL `/?mock=1` measures ranges without decoding.
+
 Only allowlisted finite numbers, booleans and bounded strings are retained.
 Important fields include buffer seconds, stalls/duration, range-test throughput,
 TTFB, dropped/total frames, ready/network state, paused/seeking/ended, dimensions,
 fullscreen and player error. Mock mode sends `mock: true`, does not set a video
 source and measures ranges without decoding. Last successful mock measurements
 are retained for comparison until another file is assigned.
+
+During VR, the bounded `verdict` can include the measured XR animation-callback
+rate, target headset refresh rate, longest callback interval, exposed refresh
+rates, and estimated source frame rate. QuestDrop estimates the video rate from
+the frame counter and media clock across steady playback windows. It requests
+a headset refresh rate only if the browser advertises a multiple of the video
+playback rate. When video frame callbacks are available, the report also shows
+the video submission rate and largest submission and media-time gaps. Callback
+measurements do not count frames presented to the eyes.
+
+While the WebXR menu is visible, the latest pointer sample is included before
+the playback text in `verdict` as an `XRAY` line. The bounded sample includes
+up to two tracked inputs and the overlay texture viewport. It records the
+intersection, rendered ray tip, button or resize-handle rectangle, highlight and
+gap between submitted movie and menu geometry. It contains only UI geometry and
+fixed input and panel identifiers. `scripts/xr-pointer-log.py` decodes snapshots
+from the Mac's loopback endpoint and reports the coordinate differences.
+The optional `?xrtrace=1` receiver URL includes the projected tip and matching
+tap of tip-colored pixels from each submitted eye buffer. Readback is capped at
+one sample per second and sends only pixel coordinates.
 
 `/api/diagnostics` includes media ID, revision, position/duration, report age and
 sent/received/seek-applied IDs. It intentionally excludes filesystem paths,

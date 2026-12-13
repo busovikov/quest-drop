@@ -1,24 +1,39 @@
 import Foundation
-import Network
-import Security
-import Darwin
 
-/// A private, app-owned identity. It is never added to the login keychain or
-/// trusted globally. The headset decides whether to trust this LAN certificate.
+/// Discovers the existing PKCS#12 identity or creates a self-signed one.
 final class LocalTLS {
-    let identity: sec_identity_t
-    let certificateURL: URL
+    struct FileVersion: Equatable {
+        let inode: UInt64
+        let modified: Date
 
-    init(hosts: [String], directory: URL? = nil) throws {
-        // Resolve this public macOS 15 constant dynamically so the project still
-        // builds with Xcode 15. Never fall back to importing into the keychain.
-        guard #available(macOS 15, *),
-              let library = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
-              let symbol = dlsym(library, "kSecImportToMemoryOnly") else {
-            throw Self.error("Для локального HTTPS требуется macOS 15 или новее.")
+        init?(directory: URL) {
+            let path = directory.appendingPathComponent("identity.p12").path
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let number = attributes[.systemFileNumber] as? NSNumber,
+                  let modified = attributes[.modificationDate] as? Date else { return nil }
+            inode = number.uint64Value
+            self.modified = modified
         }
-        defer { dlclose(library) }
-        let memoryOnly = symbol.assumingMemoryBound(to: CFString.self).pointee
+    }
+
+    let directory: URL
+    let hostname: String?
+
+    init(hosts: [String], directory: URL? = nil, trustedDirectory: URL? = nil) throws {
+        if let trustedDirectory {
+            let name = try String(contentsOf: trustedDirectory.appendingPathComponent("hostname"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+            guard name.utf8.count <= 253, labels.count >= 2,
+                  labels.allSatisfy({ $0.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil }),
+                  labels.last?.rangeOfCharacter(from: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz")) != nil else {
+                throw Self.error("Укажите полное доменное имя для HTTPS.")
+            }
+            hostname = name
+            self.directory = trustedDirectory
+            return
+        }
+        hostname = nil
         let manager = FileManager.default
         let folder = directory ?? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("QuestDrop/LocalTLS", isDirectory: true)
@@ -61,28 +76,7 @@ final class LocalTLS {
             for url in [key, cert, p12] { try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
             try JSONEncoder().encode(names).write(to: manifest, options: .atomic)
         }
-        let password = try String(contentsOf: pass, encoding: .utf8)
-        let options = [kSecImportExportPassphrase as String: password, memoryOnly as String: true] as CFDictionary
-        var items: CFArray?
-        let result = SecPKCS12Import(try Data(contentsOf: p12) as CFData, options, &items)
-        guard result == errSecSuccess,
-              let first = (items as? [[String: Any]])?.first,
-              let value = first[kSecImportItemIdentity as String],
-              CFGetTypeID(value as CFTypeRef) == SecIdentityGetTypeID(),
-              let identity = sec_identity_create(value as! SecIdentity) else {
-            throw Self.error("Не удалось подготовить локальный HTTPS (\(result)).")
-        }
-        self.identity = identity
-        certificateURL = cert
-    }
-
-    func parameters() -> NWParameters {
-        let tls = NWProtocolTLS.Options()
-        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
-        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.allowLocalEndpointReuse = true
-        return parameters
+        self.directory = folder
     }
 
     private static func openssl(_ arguments: [String]) throws {
@@ -91,6 +85,7 @@ final class LocalTLS {
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
         try process.run(); process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw error("Не удалось создать сертификат HTTPS.") }
     }

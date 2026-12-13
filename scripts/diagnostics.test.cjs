@@ -90,3 +90,14 @@ test('changing video aborts an in-flight measurement and rejects its late result
   resolve({status:200,headers:{get:()=>null},body:{cancel:async()=>{}}}); await pending;
   assert.equal(t.analyzer.speed,null); assert.equal(t.analyzer.speedError,''); assert.equal(t.analyzer.testing,false);
 });
+
+test('ordinary playback and pause never start automatic range downloads', () => {
+  const t = harness();
+  for (let i = 0; i < 10; i++) { t.advance(1000); t.analyzer.sample(); }
+  assert.equal(t.analyzer.autoMeasured, false);
+  assert.equal(t.analyzer.testing, false);
+  t.analyzer.speed = {whilePlaying: true};
+  t.video.paused = true;
+  t.analyzer.sample();
+  assert.equal(t.analyzer.autoPausedMeasured, false);
+});

@@ -61,4 +61,11 @@ final class WebAssetsTests: XCTestCase {
         for file in ["hot.js", "app.js", "vr.js", "style.css"] { XCTAssertTrue(html.contains("/\(file)?v=\(version)")) }
         XCTAssertNil(store.data(named: "app.js", version: "unknown"))
     }
+
+    func testPagePolicyChangeInvalidatesEvenIdenticalWebFiles() {
+        let previous = WebAssets(root: directory, pagePolicy: "media-src 'self'")
+        let updated = WebAssets(root: directory)
+        XCTAssertEqual(previous.current.files, updated.current.files)
+        XCTAssertNotEqual(previous.current.version, updated.current.version)
+    }
 }

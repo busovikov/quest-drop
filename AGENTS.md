@@ -11,10 +11,10 @@ Read `RTK.md` for optional output filtering, then follow the relevant documents:
 
 ## Environment and commands
 
-- Swift Package Manager; macOS SDK and Swift 5.9+. Runtime HTTP supports macOS
-  13+, but optional TLS and the complete integration suite require macOS 15+.
+- Swift Package Manager; macOS SDK and Swift 5.9+. Go 1.26 builds the bundled
+  TLS listener. The application targets macOS 13+.
 - Node 24 is the standard development version. Python 3.11+ runs integration
-  checks. Node/Python are development tools, not application dependencies.
+  checks. Go, Node and Python are development tools, not installed runtime dependencies.
 - No npm dependencies, web bundler, external Swift packages or cloud service.
 - `make doctor`: check the full development environment.
 - `make check`: build, Swift tests, JavaScript tests and TCP/TLS integration.

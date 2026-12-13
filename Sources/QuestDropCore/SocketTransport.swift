@@ -1,60 +1,27 @@
 import Foundation
-import Network
 import Darwin
 
-protocol HTTPTransport: AnyObject {
-    var peerHost: String { get }
-    func start(queue: DispatchQueue, failed: @escaping () -> Void)
-    func receive(maximum: Int, completion: @escaping (Data?, Bool, Error?) -> Void)
-    func send(_ data: Data, completion: @escaping (Error?) -> Void)
-    func cancel()
-}
-
-final class NetworkTransport: HTTPTransport {
-    let connection: NWConnection
-    var peerHost: String {
-        if case let .hostPort(host, _) = connection.endpoint { return "\(host)" }
-        return "unknown"
-    }
-    init(_ connection: NWConnection) { self.connection = connection }
-    func start(queue: DispatchQueue, failed: @escaping () -> Void) {
-        connection.stateUpdateHandler = { state in
-            if case .failed = state { failed() }
-            if case .cancelled = state { failed() }
-        }
-        connection.start(queue: queue)
-    }
-    func receive(maximum: Int, completion: @escaping (Data?, Bool, Error?) -> Void) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: maximum) { data, _, done, error in
-            completion(data, done, error)
-        }
-    }
-    func send(_ data: Data, completion: @escaping (Error?) -> Void) {
-        connection.send(content: data, completion: .contentProcessed { completion($0) })
-    }
-    func cancel() { connection.stateUpdateHandler = nil; connection.cancel() }
-}
-
-// Plain HTTP uses the same socket write path as the fast reference server.
-// Blocking system calls run on a per-connection I/O queue, never the server queue.
-// Only one read or write executes at a time; HTTPConnection bounds queued data.
-final class SocketTransport: HTTPTransport {
-    let peerHost: String
+// Shared by LAN HTTP and the private HTTPS relay. Blocking syscalls are isolated
+// per connection, with HTTPConnection bounding the amount of queued data.
+final class SocketTransport {
+    let peerHost: String?
     private let descriptor: Int32
     private let io = DispatchQueue(label: "QuestDrop.socket", qos: .userInitiated)
     private var callbacks: DispatchQueue!
     private var cancelled = false // Accessed only on the server/callback queue.
 
-    init(descriptor: Int32, peerHost: String) {
+    init(descriptor: Int32, peerHost: String?) {
         self.descriptor = descriptor; self.peerHost = peerHost
         var enabled: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
-        setsockopt(descriptor, Int32(IPPROTO_TCP), TCP_NODELAY, &enabled, socklen_t(MemoryLayout<Int32>.size))
+        if peerHost != nil {
+            setsockopt(descriptor, Int32(IPPROTO_TCP), TCP_NODELAY, &enabled, socklen_t(MemoryLayout<Int32>.size))
+        }
         // A new accepted socket must not inherit a nonblocking listener flag.
         let flags = fcntl(descriptor, F_GETFL)
         if flags >= 0 { _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) }
     }
-    func start(queue: DispatchQueue, failed: @escaping () -> Void) { callbacks = queue }
+    func start(queue: DispatchQueue) { callbacks = queue }
     func receive(maximum: Int, completion: @escaping (Data?, Bool, Error?) -> Void) {
         guard !cancelled else { return }
         let fd = descriptor, callbackQueue = callbacks!
@@ -99,24 +66,44 @@ final class SocketTransport: HTTPTransport {
 
 final class SocketListener {
     private let source: DispatchSourceRead
-    init(port: UInt16, queue: DispatchQueue, accepted: @escaping (SocketTransport) -> Void) throws {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        do {
+    convenience init(port: UInt16, queue: DispatchQueue, accepted: @escaping (SocketTransport) -> Void) throws {
+        try self.init(family: AF_INET, queue: queue, bind: { fd in
             var enabled: Int32 = 1
-            guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
+            guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return -1 }
             var address = sockaddr_in()
-            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            let length = MemoryLayout<sockaddr_in>.size
+            address.sin_len = UInt8(length)
             address.sin_family = sa_family_t(AF_INET); address.sin_port = port.bigEndian
             address.sin_addr = in_addr(s_addr: INADDR_ANY)
-            let result = withUnsafePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+            return withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(length)) }
             }
-            guard result == 0, Darwin.listen(fd, 96) == 0,
+        }, accepted: accepted)
+    }
+
+    convenience init(unixPath: String, queue: DispatchQueue, accepted: @escaping (SocketTransport) -> Void) throws {
+        var address = sockaddr_un()
+        guard unixPath.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENAMETOOLONG))
+        }
+        address.sun_family = sa_family_t(AF_UNIX)
+        let length = MemoryLayout<sockaddr_un>.size
+        address.sun_len = UInt8(length)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: unixPath.utf8) }
+        try self.init(family: AF_UNIX, queue: queue, bind: { fd in
+            withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(length)) }
+            }
+        }, accepted: accepted)
+    }
+
+    private init(family: Int32, queue: DispatchQueue, bind: (Int32) -> Int32,
+                 accepted: @escaping (SocketTransport) -> Void) throws {
+        let fd = Darwin.socket(family, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        do {
+            guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
+                  bind(fd) == 0, Darwin.listen(fd, 96) == 0,
                   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
@@ -125,13 +112,19 @@ final class SocketListener {
             source.setEventHandler {
                 while true {
                     var peer = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
-                    let client = withUnsafeMutablePointer(to: &peer) { pointer in
-                        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.accept(fd, $0, &length) }
-                    }
+                    let client = family == AF_UNIX ? Darwin.accept(fd, nil, nil) :
+                        withUnsafeMutablePointer(to: &peer) { pointer in
+                            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.accept(fd, $0, &length) }
+                        }
                     if client < 0 { if errno == EINTR { continue }; break }
-                    var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                    _ = inet_ntop(AF_INET, &peer.sin_addr, &text, socklen_t(text.count))
-                    accepted(SocketTransport(descriptor: client, peerHost: String(cString: text)))
+                    if fcntl(client, F_SETFD, FD_CLOEXEC) < 0 { Darwin.close(client); continue }
+                    if family == AF_UNIX {
+                        accepted(SocketTransport(descriptor: client, peerHost: nil))
+                    } else {
+                        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                        _ = inet_ntop(AF_INET, &peer.sin_addr, &text, socklen_t(text.count))
+                        accepted(SocketTransport(descriptor: client, peerHost: String(cString: text)))
+                    }
                 }
             }
             source.resume()
